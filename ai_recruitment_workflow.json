@@ -1,0 +1,599 @@
+{
+  "name": "AI Recruitment Pipeline – Airtable + Google Drive",
+  "nodes": [
+
+    {
+      "parameters": {
+        "formTitle": "Job Application Form",
+        "formDescription": "Apply for an open position at our company",
+        "formFields": {
+          "values": [
+            { "fieldLabel": "Full Name",             "fieldType": "text",     "requiredField": true  },
+            { "fieldLabel": "Email Address",          "fieldType": "email",    "requiredField": true  },
+            { "fieldLabel": "Phone Number",           "fieldType": "text",     "requiredField": true  },
+            { "fieldLabel": "Position Applied For",   "fieldType": "text",     "requiredField": true  },
+            { "fieldLabel": "Years of Experience",    "fieldType": "number",   "requiredField": true  },
+            { "fieldLabel": "Resume / CV",            "fieldType": "file",     "requiredField": true, "acceptFileTypes": ".pdf,.doc,.docx" },
+            { "fieldLabel": "Cover Letter (Optional)","fieldType": "textarea", "requiredField": false }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node_form_trigger",
+      "name": "Application Form Trigger",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2,
+      "position": [180, 400],
+      "webhookId": "ai-recruitment-form"
+    },
+
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "1", "name": "candidateName",    "value": "={{ $json['Full Name'] }}",              "type": "string" },
+            { "id": "2", "name": "candidateEmail",   "value": "={{ $json['Email Address'] }}",           "type": "string" },
+            { "id": "3", "name": "candidatePhone",   "value": "={{ $json['Phone Number'] }}",            "type": "string" },
+            { "id": "4", "name": "positionApplied",  "value": "={{ $json['Position Applied For'] }}",    "type": "string" },
+            { "id": "5", "name": "yearsExperience",  "value": "={{ $json['Years of Experience'] }}",     "type": "number" },
+            { "id": "6", "name": "resumeBinaryKey",  "value": "={{ Object.keys($binary)[0] }}",          "type": "string" },
+            { "id": "7", "name": "resumeFileName",   "value": "={{ $binary[Object.keys($binary)[0]].fileName }}", "type": "string" },
+            { "id": "8", "name": "coverLetter",      "value": "={{ $json['Cover Letter (Optional)'] }}", "type": "string" },
+            { "id": "9", "name": "applicationDate",  "value": "={{ $now.toISO() }}",                     "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node_set_candidate_data",
+      "name": "Set Candidate Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [400, 400]
+    },
+
+    {
+      "parameters": {
+        "operation": "upload",
+        "name": "={{ $json.resumeFileName }}",
+        "driveId": { "mode": "list", "value": "MY_DRIVE" },
+        "folderId": {
+          "mode": "id",
+          "value": "YOUR_GOOGLE_DRIVE_FOLDER_ID"
+        },
+        "inputDataFieldName": "={{ $json.resumeBinaryKey }}",
+        "options": {
+          "ocrLanguage": "en",
+          "keepRevisionForever": false
+        }
+      },
+      "id": "node_upload_resume_drive",
+      "name": "Upload Resume to Google Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [620, 400],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "YOUR_GOOGLE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive Account"
+        }
+      }
+    },
+
+    {
+      "parameters": {
+        "jsCode": "const driveResult = $input.first().json;\nconst candidateData = $('Set Candidate Data').first().json;\n\nconst driveFileId   = driveResult.id;\nconst driveFileName = driveResult.name;\nconst driveWebLink  = driveResult.webViewLink || `https://drive.google.com/file/d/${driveFileId}/view`;\n\nreturn [{\n  json: {\n    ...candidateData,\n    driveFileId,\n    driveFileName,\n    driveWebLink\n  }\n}];"
+      },
+      "id": "node_capture_drive_link",
+      "name": "Capture Drive File Link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [840, 400]
+    },
+
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "mode": "id",
+          "value": "={{ $json.driveFileId }}"
+        },
+        "options": {
+          "googleFileConversion": {
+            "conversion": {
+              "docsToFormat": "text/plain"
+            }
+          }
+        }
+      },
+      "id": "node_download_resume_text",
+      "name": "Download Resume as Text",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1060, 400],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "YOUR_GOOGLE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive Account"
+        }
+      },
+      "notes": "Downloads the resume and converts it to plain text for AI reading. Works for PDF and DOCX uploaded to Drive."
+    },
+
+    {
+      "parameters": {
+        "jsCode": "const binaryData = $input.first().binary;\nconst candidateData = $('Capture Drive File Link').first().json;\n\n// Extract plain text from the downloaded file binary\nlet resumeText = '';\nif (binaryData && binaryData.data) {\n  const buf = Buffer.from(binaryData.data.data, 'base64');\n  resumeText = buf.toString('utf-8').replace(/\\r\\n/g, '\\n').trim();\n}\n\nreturn [{\n  json: {\n    ...candidateData,\n    resumeText: resumeText || '[Resume text could not be extracted]'\n  }\n}];"
+      },
+      "id": "node_extract_resume_text",
+      "name": "Extract Resume Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1280, 400]
+    },
+
+    {
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "mode": "id",
+          "value": "YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "mode": "id",
+          "value": "YOUR_AIRTABLE_CANDIDATES_TABLE_ID"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Name":               "={{ $json.candidateName }}",
+            "Email":              "={{ $json.candidateEmail }}",
+            "Phone":              "={{ $json.candidatePhone }}",
+            "Position":           "={{ $json.positionApplied }}",
+            "Years_Experience":   "={{ $json.yearsExperience }}",
+            "Cover_Letter":       "={{ $json.coverLetter }}",
+            "Application_Date":   "={{ $json.applicationDate }}",
+            "Resume_Drive_Link":  "={{ $json.driveWebLink }}",
+            "Resume_File_Name":   "={{ $json.driveFileName }}",
+            "Status":             "Applied"
+          }
+        },
+        "options": {}
+      },
+      "id": "node_airtable_create",
+      "name": "Create Airtable Record",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [1500, 400],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "YOUR_AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Account"
+        }
+      }
+    },
+
+    {
+      "parameters": {
+        "jsCode": "const airtableResult = $input.first().json;\nconst prevData = $('Extract Resume Text').first().json;\n\nreturn [{\n  json: {\n    ...prevData,\n    airtableRecordId: airtableResult.id\n  }\n}];"
+      },
+      "id": "node_capture_record_id",
+      "name": "Capture Airtable Record ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1720, 400]
+    },
+
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert HR recruiter and technical talent evaluator. Analyse candidate resumes against job descriptions objectively and thoroughly. Always respond with valid JSON only — no markdown, no extra text."
+            },
+            {
+              "role": "user",
+              "content": "=Analyse the following candidate resume against the job description and return a JSON response.\n\n**CANDIDATE INFO:**\nName: {{ $json.candidateName }}\nPosition Applied: {{ $json.positionApplied }}\nYears of Experience: {{ $json.yearsExperience }}\nCover Letter: {{ $json.coverLetter }}\n\n**RESUME TEXT:**\n{{ $json.resumeText }}\n\n**JOB DESCRIPTION:**\n[REPLACE THIS WITH YOUR ACTUAL JOB DESCRIPTION — or connect a Google Sheets / Airtable node above this to fetch the JD dynamically by position name]\n\nReturn ONLY this JSON structure:\n{\n  \"match\": true or false,\n  \"matchScore\": 0-100,\n  \"strengths\": [\"3–5 key strengths from the resume\"],\n  \"gaps\": [\"skill gaps or concerns vs the JD\"],\n  \"summary\": \"2–3 sentence evaluation summary\",\n  \"recommendation\": \"Proceed to Interview\" or \"Reject\"\n}"
+            }
+          ]
+        },
+        "options": { "temperature": 0.3 }
+      },
+      "id": "node_ai_resume_analysis",
+      "name": "AI Resume vs JD Analysis",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1940, 400],
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI Account"
+        }
+      }
+    },
+
+    {
+      "parameters": {
+        "jsCode": "const rawContent = $input.first().json.message.content;\nlet parsed;\ntry {\n  const cleaned = rawContent.replace(/```json|```/g, '').trim();\n  parsed = JSON.parse(cleaned);\n} catch(e) {\n  parsed = { match: false, matchScore: 0, strengths: [], gaps: ['Parse error'], summary: 'AI parse failed.', recommendation: 'Reject' };\n}\n\nconst prev = $('Capture Airtable Record ID').first().json;\n\nreturn [{\n  json: {\n    ...prev,\n    aiAnalysis:    parsed,\n    resumeMatch:   parsed.match,\n    matchScore:    parsed.matchScore,\n    recommendation: parsed.recommendation\n  }\n}];"
+      },
+      "id": "node_parse_analysis",
+      "name": "Parse AI Analysis Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2160, 400]
+    },
+
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond_resume_match",
+              "leftValue": "={{ $json.resumeMatch }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node_resume_match_check",
+      "name": "Resume Match Check",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2380, 400]
+    },
+
+    {
+      "parameters": {
+        "operation": "update",
+        "base": { "mode": "id", "value": "YOUR_AIRTABLE_BASE_ID" },
+        "table": { "mode": "id", "value": "YOUR_AIRTABLE_CANDIDATES_TABLE_ID" },
+        "id": "={{ $json.airtableRecordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Status":           "Shortlisted",
+            "Match_Score":      "={{ $json.matchScore }}",
+            "AI_Resume_Summary":"={{ $json.aiAnalysis.summary }}",
+            "AI_Strengths":     "={{ $json.aiAnalysis.strengths.join(', ') }}",
+            "AI_Gaps":          "={{ $json.aiAnalysis.gaps.join(', ') }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "node_airtable_update_shortlisted",
+      "name": "Airtable – Mark Shortlisted",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [2600, 240],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "YOUR_AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Account"
+        }
+      }
+    },
+
+    {
+      "parameters": {
+        "sendTo": "={{ $json.candidateEmail }}",
+        "subject": "Interview Invitation – {{ $json.positionApplied }}",
+        "emailType": "html",
+        "message": "=<html><body style=\"font-family:Arial,sans-serif;color:#222;max-width:600px;margin:auto;padding:24px\">\n<h2 style=\"color:#2e7d32\">Congratulations, {{ $json.candidateName }}! 🎉</h2>\n<p>We reviewed your resume and are pleased to shortlist you for the <strong>{{ $json.positionApplied }}</strong> position.</p>\n<p>The next step is a <strong>Technical Interview</strong> on our AI-powered interview platform:</p>\n<ul>\n  <li>Camera &amp; microphone enabled</li>\n  <li>Questions tailored to your resume and the role</li>\n  <li>~30–45 minutes</li>\n</ul>\n<p style=\"text-align:center;margin:32px 0\">\n  <a href=\"YOUR_AI_INTERVIEW_TOOL_LINK?candidate={{ $json.candidateEmail }}&position={{ $json.positionApplied }}&record={{ $json.airtableRecordId }}\"\n     style=\"background:#1b5e20;color:#fff;padding:14px 32px;border-radius:6px;text-decoration:none;font-size:16px;font-weight:bold\">\n    Start Your Interview →\n  </a>\n</p>\n<p style=\"color:#555;font-size:13px\">Link valid for 48 hours. Ensure a quiet space, stable internet, and working camera &amp; mic.</p>\n<p>Best of luck!<br><strong>HR Team</strong></p>\n</body></html>",
+        "options": {}
+      },
+      "id": "node_send_interview_invite",
+      "name": "Send Interview Invitation Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [2820, 240],
+      "credentials": {
+        "smtp": { "id": "YOUR_SMTP_CREDENTIAL_ID", "name": "SMTP Account" }
+      }
+    },
+
+    {
+      "parameters": {
+        "operation": "update",
+        "base": { "mode": "id", "value": "YOUR_AIRTABLE_BASE_ID" },
+        "table": { "mode": "id", "value": "YOUR_AIRTABLE_CANDIDATES_TABLE_ID" },
+        "id": "={{ $json.airtableRecordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Status":           "Rejected – Resume",
+            "Match_Score":      "={{ $json.matchScore }}",
+            "AI_Resume_Summary":"={{ $json.aiAnalysis.summary }}",
+            "AI_Gaps":          "={{ $json.aiAnalysis.gaps.join(', ') }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "node_airtable_update_resume_rejected",
+      "name": "Airtable – Mark Resume Rejected",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [2600, 580],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "YOUR_AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Account"
+        }
+      }
+    },
+
+    {
+      "parameters": {
+        "sendTo": "={{ $json.candidateEmail }}",
+        "subject": "Application Update – {{ $json.positionApplied }}",
+        "emailType": "html",
+        "message": "=<html><body style=\"font-family:Arial,sans-serif;color:#222;max-width:600px;margin:auto;padding:24px\">\n<h2 style=\"color:#b71c1c\">Thank You for Applying, {{ $json.candidateName }}</h2>\n<p>We appreciate your interest in the <strong>{{ $json.positionApplied }}</strong> role.</p>\n<p>After reviewing your resume, we regret to inform you that your profile does not match our current requirements for this position.</p>\n<p>We encourage you to continue developing your skills and apply again for future openings that may suit you better.</p>\n<p>We wish you the very best in your career journey.</p>\n<p>Warm regards,<br><strong>HR Team</strong></p>\n</body></html>",
+        "options": {}
+      },
+      "id": "node_send_resume_rejection",
+      "name": "Send Resume Rejection Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [2820, 580],
+      "credentials": {
+        "smtp": { "id": "YOUR_SMTP_CREDENTIAL_ID", "name": "SMTP Account" }
+      }
+    },
+
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "interview-complete",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "node_wait_for_interview",
+      "name": "Interview Complete Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [3040, 240],
+      "webhookId": "interview-complete-webhook",
+      "notes": "Your AI interview tool POSTs here when candidate finishes. Expected body: { \"airtableRecordId\": \"recXXX\", \"candidateEmail\": \"...\", \"positionApplied\": \"...\", \"candidateName\": \"...\", \"questionsAndAnswers\": [{\"question\":\"...\",\"answer\":\"...\"}], \"rawTranscript\": \"...\" }"
+    },
+
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a senior technical interviewer. Evaluate a candidate's interview performance based on the Q&A transcript. Be objective and thorough. Respond with valid JSON only — no markdown, no extra text."
+            },
+            {
+              "role": "user",
+              "content": "=Evaluate this technical interview for the role of {{ $json.positionApplied }}.\n\n**CANDIDATE:** {{ $json.candidateName }}\n**POSITION:** {{ $json.positionApplied }}\n\n**INTERVIEW Q&A:**\n{{ JSON.stringify($json.questionsAndAnswers, null, 2) }}\n\n**FULL TRANSCRIPT:**\n{{ $json.rawTranscript }}\n\nEvaluate: technical depth, communication clarity, problem-solving, and overall suitability.\n\nReturn ONLY this JSON:\n{\n  \"passed\": true or false,\n  \"overallScore\": 0-100,\n  \"technicalScore\": 0-100,\n  \"communicationScore\": 0-100,\n  \"strengthAreas\": [\"strong areas\"],\n  \"improvementAreas\": [\"areas to improve\"],\n  \"evaluationSummary\": \"3–4 sentence evaluation\",\n  \"result\": \"Pass\" or \"Fail\"\n}"
+            }
+          ]
+        },
+        "options": { "temperature": 0.3 }
+      },
+      "id": "node_ai_interview_evaluation",
+      "name": "AI Interview Evaluation",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [3260, 240],
+      "credentials": {
+        "openAiApi": { "id": "YOUR_OPENAI_CREDENTIAL_ID", "name": "OpenAI Account" }
+      }
+    },
+
+    {
+      "parameters": {
+        "jsCode": "const rawContent = $input.first().json.message.content;\nlet evaluation;\ntry {\n  const cleaned = rawContent.replace(/```json|```/g, '').trim();\n  evaluation = JSON.parse(cleaned);\n} catch(e) {\n  evaluation = { passed: false, overallScore: 0, technicalScore: 0, communicationScore: 0, strengthAreas: [], improvementAreas: ['Parse error'], evaluationSummary: 'AI evaluation parse failed.', result: 'Fail' };\n}\n\nconst webhookData = $('Interview Complete Webhook').first().json;\n\nreturn [{\n  json: {\n    candidateName:     webhookData.candidateName,\n    candidateEmail:    webhookData.candidateEmail,\n    positionApplied:   webhookData.positionApplied,\n    airtableRecordId:  webhookData.airtableRecordId,\n    interviewEvaluation: evaluation,\n    interviewPassed:   evaluation.passed,\n    interviewResult:   evaluation.result,\n    overallScore:      evaluation.overallScore,\n    technicalScore:    evaluation.technicalScore,\n    communicationScore: evaluation.communicationScore\n  }\n}];"
+      },
+      "id": "node_parse_interview_result",
+      "name": "Parse Interview Evaluation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3480, 240]
+    },
+
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond_interview_pass",
+              "leftValue": "={{ $json.interviewPassed }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node_interview_result_check",
+      "name": "Interview Pass / Fail Check",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3700, 240]
+    },
+
+    {
+      "parameters": {
+        "operation": "update",
+        "base": { "mode": "id", "value": "YOUR_AIRTABLE_BASE_ID" },
+        "table": { "mode": "id", "value": "YOUR_AIRTABLE_CANDIDATES_TABLE_ID" },
+        "id": "={{ $json.airtableRecordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Status":                  "Pass – Managerial Round",
+            "Interview_Result":        "Pass",
+            "Interview_Overall_Score": "={{ $json.overallScore }}",
+            "Interview_Tech_Score":    "={{ $json.technicalScore }}",
+            "Interview_Comm_Score":    "={{ $json.communicationScore }}",
+            "Interview_Summary":       "={{ $json.interviewEvaluation.evaluationSummary }}",
+            "Interview_Strengths":     "={{ $json.interviewEvaluation.strengthAreas.join(', ') }}",
+            "Interview_Improvements":  "={{ $json.interviewEvaluation.improvementAreas.join(', ') }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "node_airtable_update_pass",
+      "name": "Airtable – Mark Interview Passed",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [3920, 120],
+      "credentials": {
+        "airtableTokenApi": { "id": "YOUR_AIRTABLE_CREDENTIAL_ID", "name": "Airtable Account" }
+      }
+    },
+
+    {
+      "parameters": {
+        "sendTo": "={{ $json.candidateEmail }}",
+        "subject": "🎉 Congratulations! Managerial Round Scheduled – {{ $json.positionApplied }}",
+        "emailType": "html",
+        "message": "=<html><body style=\"font-family:Arial,sans-serif;color:#222;max-width:600px;margin:auto;padding:24px\">\n<h2 style=\"color:#1565c0\">Great News, {{ $json.candidateName }}! 🎉</h2>\n<p>You have successfully cleared the <strong>Technical Interview</strong> for the <strong>{{ $json.positionApplied }}</strong> position.</p>\n<table style=\"border-collapse:collapse;margin:16px 0;width:100%\">\n  <tr><td style=\"padding:8px 12px;background:#e3f2fd;font-weight:bold\">Overall Score</td><td style=\"padding:8px 12px;background:#e3f2fd\">{{ $json.overallScore }}/100</td></tr>\n  <tr><td style=\"padding:8px 12px\">Technical Score</td><td style=\"padding:8px 12px\">{{ $json.technicalScore }}/100</td></tr>\n  <tr><td style=\"padding:8px 12px;background:#f5f5f5\">Communication Score</td><td style=\"padding:8px 12px;background:#f5f5f5\">{{ $json.communicationScore }}/100</td></tr>\n</table>\n<p>Your next step is a <strong>Managerial Round</strong> interview with our senior leadership team. Please use the link below to choose a time slot:</p>\n<p style=\"text-align:center;margin:32px 0\">\n  <a href=\"YOUR_MANAGERIAL_ROUND_SCHEDULING_LINK?candidate={{ $json.candidateEmail }}&record={{ $json.airtableRecordId }}\"\n     style=\"background:#1565c0;color:#fff;padding:14px 32px;border-radius:6px;text-decoration:none;font-size:16px;font-weight:bold\">\n    Schedule Managerial Round →\n  </a>\n</p>\n<p style=\"color:#555;font-size:13px\">If you have any questions, reply to this email.</p>\n<p>We look forward to speaking with you!<br><strong>HR Team</strong></p>\n</body></html>",
+        "options": {}
+      },
+      "id": "node_send_managerial_invite",
+      "name": "Send Managerial Round Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [4140, 120],
+      "credentials": {
+        "smtp": { "id": "YOUR_SMTP_CREDENTIAL_ID", "name": "SMTP Account" }
+      }
+    },
+
+    {
+      "parameters": {
+        "operation": "update",
+        "base": { "mode": "id", "value": "YOUR_AIRTABLE_BASE_ID" },
+        "table": { "mode": "id", "value": "YOUR_AIRTABLE_CANDIDATES_TABLE_ID" },
+        "id": "={{ $json.airtableRecordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Status":                  "Rejected – Interview",
+            "Interview_Result":        "Fail",
+            "Interview_Overall_Score": "={{ $json.overallScore }}",
+            "Interview_Tech_Score":    "={{ $json.technicalScore }}",
+            "Interview_Comm_Score":    "={{ $json.communicationScore }}",
+            "Interview_Summary":       "={{ $json.interviewEvaluation.evaluationSummary }}",
+            "Interview_Improvements":  "={{ $json.interviewEvaluation.improvementAreas.join(', ') }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "node_airtable_update_fail",
+      "name": "Airtable – Mark Interview Failed",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [3920, 360],
+      "credentials": {
+        "airtableTokenApi": { "id": "YOUR_AIRTABLE_CREDENTIAL_ID", "name": "Airtable Account" }
+      }
+    },
+
+    {
+      "parameters": {
+        "sendTo": "={{ $json.candidateEmail }}",
+        "subject": "Application Update – {{ $json.positionApplied }}",
+        "emailType": "html",
+        "message": "=<html><body style=\"font-family:Arial,sans-serif;color:#222;max-width:600px;margin:auto;padding:24px\">\n<h2 style=\"color:#b71c1c\">Thank You for Your Effort, {{ $json.candidateName }}</h2>\n<p>We sincerely appreciate the time and preparation you put into your technical interview for the <strong>{{ $json.positionApplied }}</strong> role.</p>\n<p>After careful evaluation, we regret to inform you that we will not be moving forward with your application at this stage.</p>\n<p>We genuinely valued your effort and encourage you to keep developing your skills. We wish you great success in your career ahead.</p>\n<p>Warm regards,<br><strong>HR Team</strong></p>\n</body></html>",
+        "options": {}
+      },
+      "id": "node_send_interview_rejection",
+      "name": "Send Interview Rejection Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [4140, 360],
+      "credentials": {
+        "smtp": { "id": "YOUR_SMTP_CREDENTIAL_ID", "name": "SMTP Account" }
+      }
+    }
+
+  ],
+
+  "connections": {
+    "Application Form Trigger": {
+      "main": [[{ "node": "Set Candidate Data", "type": "main", "index": 0 }]]
+    },
+    "Set Candidate Data": {
+      "main": [[{ "node": "Upload Resume to Google Drive", "type": "main", "index": 0 }]]
+    },
+    "Upload Resume to Google Drive": {
+      "main": [[{ "node": "Capture Drive File Link", "type": "main", "index": 0 }]]
+    },
+    "Capture Drive File Link": {
+      "main": [[{ "node": "Download Resume as Text", "type": "main", "index": 0 }]]
+    },
+    "Download Resume as Text": {
+      "main": [[{ "node": "Extract Resume Text", "type": "main", "index": 0 }]]
+    },
+    "Extract Resume Text": {
+      "main": [[{ "node": "Create Airtable Record", "type": "main", "index": 0 }]]
+    },
+    "Create Airtable Record": {
+      "main": [[{ "node": "Capture Airtable Record ID", "type": "main", "index": 0 }]]
+    },
+    "Capture Airtable Record ID": {
+      "main": [[{ "node": "AI Resume vs JD Analysis", "type": "main", "index": 0 }]]
+    },
+    "AI Resume vs JD Analysis": {
+      "main": [[{ "node": "Parse AI Analysis Result", "type": "main", "index": 0 }]]
+    },
+    "Parse AI Analysis Result": {
+      "main": [[{ "node": "Resume Match Check", "type": "main", "index": 0 }]]
+    },
+    "Resume Match Check": {
+      "main": [
+        [{ "node": "Airtable – Mark Shortlisted", "type": "main", "index": 0 }],
+        [{ "node": "Airtable – Mark Resume Rejected", "type": "main", "index": 0 }]
+      ]
+    },
+    "Airtable – Mark Shortlisted": {
+      "main": [[{ "node": "Send Interview Invitation Email", "type": "main", "index": 0 }]]
+    },
+    "Send Interview Invitation Email": {
+      "main": [[{ "node": "Interview Complete Webhook", "type": "main", "index": 0 }]]
+    },
+    "Airtable – Mark Resume Rejected": {
+      "main": [[{ "node": "Send Resume Rejection Email", "type": "main", "index": 0 }]]
+    },
+    "Interview Complete Webhook": {
+      "main": [[{ "node": "AI Interview Evaluation", "type": "main", "index": 0 }]]
+    },
+    "AI Interview Evaluation": {
+      "main": [[{ "node": "Parse Interview Evaluation", "type": "main", "index": 0 }]]
+    },
+    "Parse Interview Evaluation": {
+      "main": [[{ "node": "Interview Pass / Fail Check", "type": "main", "index": 0 }]]
+    },
+    "Interview Pass / Fail Check": {
+      "main": [
+        [{ "node": "Airtable – Mark Interview Passed", "type": "main", "index": 0 }],
+        [{ "node": "Airtable – Mark Interview Failed", "type": "main", "index": 0 }]
+      ]
+    },
+    "Airtable – Mark Interview Passed": {
+      "main": [[{ "node": "Send Managerial Round Email", "type": "main", "index": 0 }]]
+    },
+    "Airtable – Mark Interview Failed": {
+      "main": [[{ "node": "Send Interview Rejection Email", "type": "main", "index": 0 }]]
+    }
+  },
+
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "meta": { "templateCredsSetupCompleted": false },
+  "tags": ["recruitment", "HR", "AI", "Airtable", "Google Drive"]
+}
